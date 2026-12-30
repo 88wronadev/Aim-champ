@@ -1,0 +1,74 @@
+name: Auto-Unzip & Build APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Unzip & Scaffold Expo App
+        run: |
+          mkdir -p extracted
+          unzip -q *.zip -d extracted
+          npx create-expo-app@latest build-app --template blank-typescript --yes
+          
+          # Find where App.tsx landed inside the zip and copy source files over
+          SRC_ROOT=$(dirname $(find extracted -name "App.tsx" | head -n 1))
+          cp -r "$SRC_ROOT"/* build-app/
+          
+          cd build-app
+          npx expo install expo-sqlite expo-clipboard expo-intent-launcher expo-linking expo-haptics zustand @shopify/flash-list react-native-reanimated react-native-safe-area-context react-native-screens lucide-react-native @expo/vector-icons -- --legacy-peer-deps
+
+      - name: Configure Android Deep-Link & Prebuild
+        run: |
+          cd build-app
+          node -e '
+            const fs = require("fs");
+            const appJson = JSON.parse(fs.readFileSync("app.json", "utf8"));
+            appJson.expo.name = "Aim Champ Launcher";
+            appJson.expo.slug = "aim-champ-launcher";
+            appJson.expo.android = {
+              package: "com.community.aimchamplauncher",
+              queries: [{ package: "com.acmore.aimchamp" }]
+            };
+            if (fs.existsSync("./plugins")) {
+              const pluginFiles = fs.readdirSync("./plugins").map(f => "./plugins/" + f);
+              appJson.expo.plugins = ["expo-sqlite", ...pluginFiles];
+            } else {
+              appJson.expo.plugins = ["expo-sqlite"];
+            }
+            fs.writeFileSync("app.json", JSON.stringify(appJson, null, 2));
+          '
+          npx expo prebuild --platform android --clean
+
+      - name: Build Installable APK
+        run: |
+          cd build-app/android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload Finished APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AimChamp-Launcher-APK
+          path: build-app/android/app/build/outputs/apk/debug/app-debug.apk
